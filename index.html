@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Apple Harvest: Farmer vs Zombies</title>
+    <!-- Using Tailwind via CDN for styling the UI overlay and modals -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #1a2e1a;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none; /* Prevents scrolling/zooming during gameplay */
+        }
+        canvas {
+            display: block;
+            image-rendering: pixelated;
+        }
+        #ui-overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            pointer-events: none;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+            z-index: 10;
+        }
+        #mobile-controls {
+            position: absolute;
+            bottom: 30px;
+            left: 30px;
+            right: 30px;
+            display: flex;
+            justify-content: space-between;
+            pointer-events: none;
+            z-index: 20;
+        }
+        .joystick-container {
+            width: 120px;
+            height: 120px;
+            background: rgba(255,255,255,0.1);
+            border: 2px solid rgba(255,255,255,0.2);
+            border-radius: 50%;
+            position: relative;
+            pointer-events: auto;
+        }
+        .joystick-knob {
+            width: 50px;
+            height: 50px;
+            background: rgba(255,255,255,0.4);
+            border-radius: 50%;
+            position: absolute;
+            top: 35px;
+            left: 35px;
+            transition: transform 0.1s ease-out;
+        }
+        .action-btn {
+            width: 80px;
+            height: 80px;
+            background: rgba(239, 68, 68, 0.6);
+            border: 3px solid white;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-weight: bold;
+            pointer-events: auto;
+            user-select: none;
+            cursor: pointer;
+        }
+        #modal {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0,0,0,0.95);
+            padding: 2.5rem;
+            border: 4px solid #4ade80;
+            border-radius: 1.5rem;
+            text-align: center;
+            color: white;
+            z-index: 100;
+            box-shadow: 0 0 50px rgba(0,0,0,0.5);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Heads Up Display -->
+    <div id="ui-overlay">
+        <div class="text-2xl font-bold">Apples Collected: <span id="score" class="text-green-400">0</span> / 200</div>
+        <div class="text-xl">Ammo (Apples in Bag): <span id="ammo" class="text-red-400">0</span></div>
+        <div class="text-sm opacity-80 mt-2">Zombies Defeated: <span id="kills">0</span></div>
+    </div>
+
+    <!-- Start/Game Over Screens -->
+    <div id="modal">
+        <h1 id="modal-title" class="text-5xl font-black mb-4 text-green-400 tracking-tighter">APPLE HARVEST</h1>
+        <div id="modal-desc" class="mb-8 text-lg opacity-90 leading-relaxed">
+            Protect your harvest! Collect 200 apples to win.<br>
+            Zombies emerge from the central cave.<br>
+            Throw your collected apples to kill them.<br>
+            <span class="text-red-400 font-bold">Watch out: Every 10th zombie is a Boss!</span>
+        </div>
+        <button id="startBtn" class="bg-green-600 hover:bg-green-500 text-white px-10 py-4 rounded-full font-bold text-xl transition-all transform hover:scale-105 active:scale-95 shadow-lg">
+            PLAY GAME
+        </button>
+    </div>
+
+    <!-- Controls for Touch Devices -->
+    <div id="mobile-controls" class="md:hidden">
+        <div class="joystick-container" id="joystick">
+            <div class="joystick-knob" id="knob"></div>
+        </div>
+        <div class="action-btn" id="fireBtn">THROW</div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        /**
+         * GAME CONFIGURATION & STATE
+         */
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreEl = document.getElementById('score');
+        const ammoEl = document.getElementById('ammo');
+        const killsEl = document.getElementById('kills');
+        const modal = document.getElementById('modal');
+        const modalTitle = document.getElementById('modal-title');
+        const modalDesc = document.getElementById('modal-desc');
+        const startBtn = document.getElementById('startBtn');
+
+        let gameActive = false;
+        let score = 0;
+        let ammo = 0;
+        let kills = 0;
+        let frameCount = 0;
+        let zombieCounter = 0;
+
+        const player = {
+            x: 100,
+            y: 100,
+            size: 34,
+            speed: 4.5,
+            vx: 0,
+            vy: 0,
+            angle: 0
+        };
+
+        let entities = {
+            apples: [],
+            zombies: [],
+            projectiles: []
+        };
+
+        const cave = {
+            x: 0,
+            y: 0,
+            size: 85
+        };
+
+        /**
+         * INPUT HANDLING
+         */
+        const keys = {};
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        // Mobile joystick logic
+        let joystickActive = false;
+        const knob = document.getElementById('knob');
+        const joystick = document.getElementById('joystick');
+        
+        function handleJoystick(e) {
+            if (!joystickActive) return;
+            const touch = e.touches ? e.touches[0] : e;
+            const rect = joystick.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            const centerY = rect.top + rect.height / 2;
+            let dx = touch.clientX - centerX;
+            let dy = touch.clientY - centerY;
+            const distance = Math.sqrt(dx*dx + dy*dy);
+            const maxRadius = rect.width / 2;
+
+            if (distance > maxRadius) {
+                dx *= maxRadius / distance;
+                dy *= maxRadius / distance;
+            }
+
+            knob.style.transform = `translate(${dx}px, ${dy}px)`;
+            
+            // Set velocity based on normalized stick position
+            if (distance > 10) {
+                player.vx = (dx / maxRadius) * player.speed;
+                player.vy = (dy / maxRadius) * player.speed;
+                player.angle = Math.atan2(dy, dx);
+            } else {
+                player.vx = 0;
+                player.vy = 0;
+            }
+        }
+
+        joystick.addEventListener('touchstart', (e) => { 
+            e.preventDefault(); 
+            joystickActive = true; 
+            handleJoystick(e); 
+        });
+        window.addEventListener('touchmove', handleJoystick);
+        window.addEventListener('touchend', () => {
+            joystickActive = false;
+            knob.style.transform = `translate(0px, 0px)`;
+            player.vx = 0;
+            player.vy = 0;
+        });
+
+        document.getElementById('fireBtn').addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            throwApple();
+        });
+
+        // Click to fire
+        window.addEventListener('mousedown', (e) => {
+            if (gameActive && e.target.tagName !== 'BUTTON') throwApple();
+        });
+
+        startBtn.addEventListener('click', startGame);
+
+        /**
+         * GAME CORE FUNCTIONS
+         */
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            cave.x = canvas.width / 2;
+            cave.y = canvas.height / 2;
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        function spawnApple() {
+            const margin = 60;
+            // Ensure apples don't spawn inside the cave
+            let spawnPos = { x: 0, y: 0 };
+            let valid = false;
+            while(!valid) {
+                spawnPos.x = margin + Math.random() * (canvas.width - margin * 2);
+                spawnPos.y = margin + Math.random() * (canvas.height - margin * 2);
+                const dx = spawnPos.x - cave.x;
+                const dy = spawnPos.y - cave.y;
+                if (Math.sqrt(dx*dx + dy*dy) > cave.size + 20) valid = true;
+            }
+
+            entities.apples.push({
+                x: spawnPos.x,
+                y: spawnPos.y,
+                size: 18
+            });
+        }
+
+        function spawnZombie() {
+            zombieCounter++;
+            const isBoss = zombieCounter % 10 === 0;
+            entities.zombies.push({
+                x: cave.x,
+                y: cave.y,
+                size: isBoss ? 50 : 32,
+                hp: isBoss ? 5 : 1,
+                maxHp: isBoss ? 5 : 1,
+                speed: isBoss ? 1.6 : 2.4,
+                isBoss: isBoss,
+                color: isBoss ? '#b91c1c' : '#4d7c0f'
+            });
+        }
+
+        function throwApple() {
+            if (ammo > 0) {
+                ammo--;
+                ammoEl.innerText = ammo;
+                entities.projectiles.push({
+                    x: player.x,
+                    y: player.y,
+                    vx: Math.cos(player.angle) * 10,
+                    vy: Math.sin(player.angle) * 10,
+                    size: 12
+                });
+            }
+        }
+
+        function startGame() {
+            score = 0;
+            ammo = 0;
+            kills = 0;
+            zombieCounter = 0;
+            frameCount = 0;
+            entities = { apples: [], zombies: [], projectiles: [] };
+            
+            player.x = 150;
+            player.y = 150;
+            player.vx = 0;
+            player.vy = 0;
+            
+            scoreEl.innerText = score;
+            ammoEl.innerText = ammo;
+            killsEl.innerText = kills;
+            modal.style.display = 'none';
+            gameActive = true;
+            
+            // Initial batch of apples
+            for(let i=0; i<10; i++) spawnApple();
+        }
+
+        function gameOver(win) {
+            gameActive = false;
+            modal.style.display = 'block';
+            modalTitle.innerText = win ? "VICTORY!" : "GAME OVER";
+            modalTitle.className = `text-5xl font-black mb-4 ${win ? 'text-green-400' : 'text-red-500'} tracking-tighter`;
+            modalDesc.innerHTML = win ? 
+                `Incredible! You collected 200 apples and defeated ${kills} zombies!` : 
+                `The farm has fallen. You collected ${score} apples.<br>Try to use your apples to keep the zombies back!`;
+            startBtn.innerText = "TRY AGAIN";
+        }
+
+        /**
+         * UPDATE LOOP
+         */
+        function update() {
+            if (!gameActive) return;
+
+            // Player Movement (Keyboard)
+            if (!joystickActive) {
+                let moving = false;
+                let targetVx = 0;
+                let targetVy = 0;
+
+                if (keys['ArrowUp'] || keys['KeyW']) targetVy = -player.speed;
+                if (keys['ArrowDown'] || keys['KeyS']) targetVy = player.speed;
+                if (keys['ArrowLeft'] || keys['KeyA']) targetVx = -player.speed;
+                if (keys['ArrowRight'] || keys['KeyD']) targetVx = player.speed;
+
+                // Normalize diagonal speed
+                if (targetVx !== 0 && targetVy !== 0) {
+                    const length = Math.sqrt(targetVx * targetVx + targetVy * targetVy);
+                    targetVx = (targetVx / length) * player.speed;
+                    targetVy = (targetVy / length) * player.speed;
+                }
+
+                player.vx = targetVx;
+                player.vy = targetVy;
+
+                if (player.vx !== 0 || player.vy !== 0) {
+                    player.angle = Math.atan2(player.vy, player.vx);
+                }
+            }
+
+            player.x += player.vx;
+            player.y += player.vy;
+
+            // Bounds
+            player.x = Math.max(player.size, Math.min(canvas.width - player.size, player.x));
+            player.y = Math.max(player.size, Math.min(canvas.height - player.size, player.y));
+
+            // Spawning
+            frameCount++;
+            if (frameCount % 90 === 0) spawnApple();
+            if (frameCount % 150 === 0) spawnZombie();
+
+            // Projectiles logic
+            for (let i = entities.projectiles.length - 1; i >= 0; i--) {
+                const p = entities.projectiles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                
+                // Remove if off screen
+                if (p.x < -20 || p.x > canvas.width + 20 || p.y < -20 || p.y > canvas.height + 20) {
+                    entities.projectiles.splice(i, 1);
+                }
+            }
+
+            // Zombie logic
+            for (let i = entities.zombies.length - 1; i >= 0; i--) {
+                const z = entities.zombies[i];
+                const dx = player.x - z.x;
+                const dy = player.y - z.y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                
+                // Move towards player
+                z.x += (dx / dist) * z.speed;
+                z.y += (dy / dist) * z.speed;
+
+                // Collision with player
+                if (dist < player.size/2 + z.size/3) {
+                    gameOver(false);
+                    return;
+                }
+
+                // Check projectile hits
+                for (let j = entities.projectiles.length - 1; j >= 0; j--) {
+                    const p = entities.projectiles[j];
+                    const pdx = p.x - z.x;
+                    const pdy = p.y - z.y;
+                    const pdist = Math.sqrt(pdx*pdx + pdy*pdy);
+                    
+                    if (pdist < z.size/2 + p.size/2) {
+                        z.hp--;
+                        entities.projectiles.splice(j, 1); // Remove apple
+                        if (z.hp <= 0) {
+                            entities.zombies.splice(i, 1); // Remove zombie
+                            kills++;
+                            killsEl.innerText = kills;
+                            break; // Done with this zombie
+                        }
+                    }
+                }
+            }
+
+            // Apple collection
+            for (let i = entities.apples.length - 1; i >= 0; i--) {
+                const a = entities.apples[i];
+                const dx = player.x - a.x;
+                const dy = player.y - a.y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                
+                if (dist < player.size/2 + a.size/2) {
+                    entities.apples.splice(i, 1);
+                    score++;
+                    ammo++;
+                    scoreEl.innerText = score;
+                    ammoEl.innerText = ammo;
+                    if (score >= 200) {
+                        gameOver(true);
+                        return;
+                    }
+                }
+            }
+        }
+
+        /**
+         * RENDER LOOP
+         */
+        function draw() {
+            // Background
+            ctx.fillStyle = '#14532d'; 
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Draw Cave
+            const gradient = ctx.createRadialGradient(cave.x, cave.y, 0, cave.x, cave.y, cave.size);
+            gradient.addColorStop(0, '#000');
+            gradient.addColorStop(0.8, '#111');
+            gradient.addColorStop(1, '#222');
+            
+            ctx.fillStyle = gradient;
+            ctx.beginPath();
+            ctx.arc(cave.x, cave.y, cave.size, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#052e16';
+            ctx.lineWidth = 8;
+            ctx.stroke();
+
+            // Draw Ground Apples
+            entities.apples.forEach(a => {
+                ctx.fillStyle = '#ef4444';
+                ctx.beginPath();
+                ctx.arc(a.x, a.y, a.size/2, 0, Math.PI * 2);
+                ctx.fill();
+                // Shine/Highlight
+                ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                ctx.beginPath();
+                ctx.arc(a.x - 3, a.y - 3, 3, 0, Math.PI * 2);
+                ctx.fill();
+                // Leaf
+                ctx.fillStyle = '#22c55e';
+                ctx.fillRect(a.x - 1, a.y - a.size/2 - 2, 3, 4);
+            });
+
+            // Draw Projectiles
+            entities.projectiles.forEach(p => {
+                ctx.fillStyle = '#ef4444';
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size/2, 0, Math.PI * 2);
+                ctx.fill();
+                // Motion blur effect
+                ctx.strokeStyle = 'rgba(239, 68, 68, 0.4)';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(p.x, p.y);
+                ctx.lineTo(p.x - p.vx * 2, p.y - p.vy * 2);
+                ctx.stroke();
+            });
+
+            // Draw Zombies
+            entities.zombies.forEach(z => {
+                ctx.fillStyle = z.color;
+                ctx.beginPath();
+                ctx.arc(z.x, z.y, z.size/2, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // Health bar for bosses
+                if (z.isBoss) {
+                    const barWidth = 50;
+                    ctx.fillStyle = '#444';
+                    ctx.fillRect(z.x - barWidth/2, z.y - z.size/2 - 15, barWidth, 6);
+                    ctx.fillStyle = '#ef4444';
+                    ctx.fillRect(z.x - barWidth/2, z.y - z.size/2 - 15, (z.hp / z.maxHp) * barWidth, 6);
+                }
+
+                // Zombie Eyes (Red/Yellow)
+                ctx.fillStyle = z.isBoss ? '#facc15' : '#ef4444';
+                ctx.beginPath();
+                ctx.arc(z.x - 8, z.y - 4, 3, 0, Math.PI * 2);
+                ctx.arc(z.x + 8, z.y - 4, 3, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            // Draw Player
+            ctx.save();
+            ctx.translate(player.x, player.y);
+            ctx.rotate(player.angle);
+            
+            // Farmer Body
+            ctx.fillStyle = '#1d4ed8'; // Overalls
+            ctx.beginPath();
+            ctx.arc(0, 0, player.size/2, 0, Math.PI * 2);
+            ctx.fill();
+            
+            // Farmer Arms (holding apple if has ammo)
+            if (ammo > 0) {
+                ctx.fillStyle = '#ef4444';
+                ctx.beginPath();
+                ctx.arc(player.size/2, 0, 6, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Straw Hat
+            ctx.fillStyle = '#eab308';
+            ctx.beginPath();
+            ctx.arc(0, 0, player.size/3, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#854d0e';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            // Hat Brim
+            ctx.beginPath();
+            ctx.arc(0, 0, player.size/2, 0, Math.PI * 2);
+            ctx.stroke();
+            
+            ctx.restore();
+
+            requestAnimationFrame(() => {
+                update();
+                draw();
+            });
+        }
+
+        // Initialize display
+        window.onload = () => {
+            resize();
+            draw();
+        };
+    </script>
+</body>
+</html>
